@@ -697,7 +697,7 @@ All five phases are built, on stacked branches `live/p0-plumbing` → `live/p4-r
 - **Unnamed stream events.** Rows go out as plain `message` events, with the kind inside the data. Only `ping`, `reset` and `reconnect` are named. The client then needs one listener however many kinds there are.
 - **No `DATABASE_URL_LISTEN`.** Production uses the session pooler (Q8), so the listener connects with `DATABASE_URL`. It is created lazily, by the first stream subscriber on an instance.
 - **Idle cap in the client.** The 4-hour cap is enforced by `connection.ts` (input listeners), not by the server. The 50-minute recycle is the server's.
-- **Shared-secret backstop.** Cloud Scheduler authenticates with an `X-Live-Tick-Secret` header (the `LIVE_TICK_SECRET` secret, created by the deploy), not an OIDC token. That avoids a JWT and Google-certificate dependency.
+- **Shared-secret backstop.** Cloud Scheduler authenticates with an `X-Live-Tick-Secret` header (the `LIVE_TICK_SECRET` secret, created by the deploy), not an OIDC token. That avoids a JWT and Google-certificate dependency. Only production has the job: staging shares its database, so a second tick would only keep staging awake.
 
 **Data**
 

@@ -287,16 +287,39 @@ cloudrun-upsert-secrets:
 	set -euo pipefail
 	echo "Upserting secrets to Google Cloud Secret Manager..."
 
-	# Function to create or update a secret
+	# Create a secret, or add a version if its value changed. Every version that
+	# isn't destroyed is billed monthly (disabled ones too), so an unchanged value
+	# adds nothing and a new version replaces the ones before it.
 	upsert_secret() {
 		local secret_name=$1
 		local secret_value=$2
+		local current new_version old_versions version
 
 		if gcloud secrets describe "${secret_name}" --project="${GCP_PROJECT_ID}" >/dev/null 2>&1; then
+			if current=$(gcloud secrets versions access latest --secret="${secret_name}" \
+				--project="${GCP_PROJECT_ID}" 2>/dev/null) && [ "${current}" = "${secret_value}" ]; then
+				echo "Unchanged: ${secret_name}"
+				return
+			fi
 			echo "Updating existing secret: ${secret_name}"
-			echo -n "${secret_value}" | gcloud secrets versions add "${secret_name}" \
+			new_version=$(echo -n "${secret_value}" | gcloud secrets versions add "${secret_name}" \
 				--project="${GCP_PROJECT_ID}" \
-				--data-file=-
+				--data-file=- \
+				--format='value(name.basename())')
+			# Services and jobs all read :latest, so nothing needs the older ones.
+			# Only lower numbers: another deploy may have just added a newer one.
+			old_versions=$(gcloud secrets versions list "${secret_name}" \
+				--project="${GCP_PROJECT_ID}" \
+				--filter='state!=DESTROYED' \
+				--format='value(name.basename())') \
+				|| echo "WARNING: could not list old versions of ${secret_name}"
+			for version in ${old_versions}; do
+				if [ "${version}" -lt "${new_version}" ]; then
+					gcloud secrets versions destroy "${version}" --secret="${secret_name}" \
+						--project="${GCP_PROJECT_ID}" --quiet \
+						|| echo "WARNING: could not destroy ${secret_name} version ${version}"
+				fi
+			done
 		else
 			echo "Creating new secret: ${secret_name}"
 			echo -n "${secret_value}" | gcloud secrets create "${secret_name}" \
@@ -431,6 +454,7 @@ cloudrun-deploy image_url:
 		--min-instances 0 \
 		--max-instances 2 \
 		--concurrency 1000 \
+		--cpu-throttling \
 		--memory 512Mi \
 		--cpu 1 \
 		--timeout 3600
@@ -440,7 +464,10 @@ cloudrun-deploy image_url:
 		--format 'value(status.url)')
 	echo "Live stream origin: ${LIVE_STREAM_ORIGIN}"
 
-	# Deploy to Cloud Run (with or without --no-traffic depending on whether service exists)
+	# Deploy to Cloud Run (with or without --no-traffic depending on whether service exists).
+	# --cpu-throttling (bill only while handling requests) is spelled out because
+	# Cloud Run keeps the previous revision's setting when the flag is left out.
+	# With CPU always allocated, the minute tick below would bill it around the clock.
 	gcloud run deploy "${SERVICE_NAME}" \
 		--image "${IMAGE_URL}" \
 		--region "${GCP_REGION}" \
@@ -452,6 +479,7 @@ cloudrun-deploy image_url:
 		--set-secrets "DATABASE_URL=DATABASE_URL:latest,PASETO_SECRET_KEY=PASETO_SECRET_KEY:latest,RESEND_API_KEY=RESEND_API_KEY:latest,STEAM_API_KEY=STEAM_API_KEY:latest${LIVE_SECRETS}${PUSH_SECRET}" \
 		--min-instances 0 \
 		--max-instances 10 \
+		--cpu-throttling \
 		--memory 512Mi \
 		--cpu 1 \
 		--timeout 60s \
@@ -469,11 +497,19 @@ cloudrun-deploy image_url:
 		--project "${GCP_PROJECT_ID}" \
 		--format 'value(status.url)')
 
-	if has_secret LIVE_TICK_SECRET; then
+	# Only production gets the backstop tick. Staging shares its database, so
+	# production's tick already moves every event on, and staging is left to scale
+	# to zero when nobody is using it.
+	TICK_JOB="${SERVICE_NAME}-live-tick"
+	if [[ "${SERVICE_NAME}" != *-production ]]; then
+		if gcloud scheduler jobs describe "${TICK_JOB}" --project "${GCP_PROJECT_ID}" --location "${GCP_REGION}" >/dev/null 2>&1; then
+			gcloud scheduler jobs delete "${TICK_JOB}" --project "${GCP_PROJECT_ID}" --location "${GCP_REGION}" --quiet \
+				|| echo "WARNING: could not delete the Cloud Scheduler job ${TICK_JOB}"
+		fi
+	elif has_secret LIVE_TICK_SECRET; then
 		# The recipe traces commands (set -x): keep the secret out of the logs.
 		set +x
 		TICK_SECRET=$(gcloud secrets versions access latest --secret LIVE_TICK_SECRET --project "${GCP_PROJECT_ID}")
-		TICK_JOB="${SERVICE_NAME}-live-tick"
 		SCHEDULER_ARGS=(--project "${GCP_PROJECT_ID}" --location "${GCP_REGION}" --schedule "* * * * *" \
 			--uri "${SERVICE_URL}/api/internal/live/tick" --http-method POST \
 			--headers "X-Live-Tick-Secret=${TICK_SECRET}" --attempt-deadline 60s)

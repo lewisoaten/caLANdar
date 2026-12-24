@@ -86,9 +86,9 @@ These secrets are stored in GitHub and automatically upserted to Google Cloud Se
 - `RESEND_API_KEY`: API key for Resend email service
 - `STEAM_API_KEY`: Steam API key for game data
 
-**Note**: The workflow automatically creates or updates these secrets in Google Cloud Secret Manager using the values from GitHub Secrets. The service account referenced by `GCP_SERVICE_ACCOUNT` must have either the `roles/secretmanager.admin` role, or at minimum both `roles/secretmanager.secretAccessor` (to read) and `roles/secretmanager.secretVersionAdder` (to create/update) so that these operations succeed. Additionally, the Cloud Run service's runtime service account needs `roles/secretmanager.secretAccessor` to access these secrets at runtime. The database is hosted on Supabase, not Cloud SQL.
+**Note**: The workflow automatically creates these secrets in Google Cloud Secret Manager from the values in GitHub Secrets. When a value changes it adds a new version and destroys the older ones, because every version that isn't destroyed is billed monthly. The service account referenced by `GCP_SERVICE_ACCOUNT` must have either the `roles/secretmanager.admin` role, or at minimum both `roles/secretmanager.secretAccessor` (to read) and `roles/secretmanager.secretVersionManager` (to add and destroy versions) so that these operations succeed. Additionally, the Cloud Run service's runtime service account needs `roles/secretmanager.secretAccessor` to access these secrets at runtime. The database is hosted on Supabase, not Cloud SQL.
 
-The deploy also creates or updates a Cloud Scheduler job per service (`<service>-live-tick`) that calls caLANdar Live's backstop tick every minute. This needs the Cloud Scheduler API enabled on the project (`gcloud services enable cloudscheduler.googleapis.com`) and `roles/cloudscheduler.admin` for the `GCP_SERVICE_ACCOUNT` service account. Without them the deploy still succeeds, but only logs `WARNING: could not set up the Cloud Scheduler job`, and Live's deadlines then only move on while someone has Live open.
+The production deploy also creates or updates a Cloud Scheduler job (`calandar-api-production-live-tick`) that calls caLANdar Live's backstop tick every minute. This needs the Cloud Scheduler API enabled on the project (`gcloud services enable cloudscheduler.googleapis.com`) and `roles/cloudscheduler.admin` for the `GCP_SERVICE_ACCOUNT` service account. Without them the deploy still succeeds, but only logs `WARNING: could not set up the Cloud Scheduler job`, and Live's deadlines then only move on while someone has Live open. Staging has no job of its own: it shares production's database, so production's tick covers it, and staging scales to zero when nobody is using it.
 
 **For local development**: Copy `.env.example` to `.env` and fill in your values. The `.env` file is loaded automatically by Just commands and is excluded from git to keep secrets safe.
 
@@ -120,7 +120,7 @@ gcloud auth login
 
 # Option 2: use your own account for Application Default Credentials (ADC)
 # If you use this option, ensure your account has at least:
-#   - Secret Manager Admin (or secretAccessor + secretVersionAdder)
+#   - Secret Manager Admin (or secretAccessor + secretVersionManager)
 #   - Artifact Registry Writer
 #   - Cloud Run Admin
 gcloud auth application-default login
