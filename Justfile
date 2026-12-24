@@ -293,28 +293,30 @@ cloudrun-upsert-secrets:
 	upsert_secret() {
 		local secret_name=$1
 		local secret_value=$2
-		local current new_version old_versions version
+		local current keep old_versions version
 
 		if gcloud secrets describe "${secret_name}" --project="${GCP_PROJECT_ID}" >/dev/null 2>&1; then
 			if current=$(gcloud secrets versions access latest --secret="${secret_name}" \
 				--project="${GCP_PROJECT_ID}" 2>/dev/null) && [ "${current}" = "${secret_value}" ]; then
 				echo "Unchanged: ${secret_name}"
+			else
+				echo "Updating existing secret: ${secret_name}"
+				echo -n "${secret_value}" | gcloud secrets versions add "${secret_name}" \
+					--project="${GCP_PROJECT_ID}" \
+					--data-file=-
+			fi
+			# Services and jobs all read :latest, so nothing needs the older versions.
+			# Done for unchanged values too, to retry any that couldn't be destroyed.
+			if ! keep=$(gcloud secrets versions describe latest --secret="${secret_name}" \
+				--project="${GCP_PROJECT_ID}" --format='value(name.basename())') \
+				|| ! old_versions=$(gcloud secrets versions list "${secret_name}" \
+					--project="${GCP_PROJECT_ID}" --filter='state!=DESTROYED' \
+					--format='value(name.basename())'); then
+				echo "WARNING: could not list old versions of ${secret_name}"
 				return
 			fi
-			echo "Updating existing secret: ${secret_name}"
-			new_version=$(echo -n "${secret_value}" | gcloud secrets versions add "${secret_name}" \
-				--project="${GCP_PROJECT_ID}" \
-				--data-file=- \
-				--format='value(name.basename())')
-			# Services and jobs all read :latest, so nothing needs the older ones.
-			# Only lower numbers: another deploy may have just added a newer one.
-			old_versions=$(gcloud secrets versions list "${secret_name}" \
-				--project="${GCP_PROJECT_ID}" \
-				--filter='state!=DESTROYED' \
-				--format='value(name.basename())') \
-				|| echo "WARNING: could not list old versions of ${secret_name}"
 			for version in ${old_versions}; do
-				if [ "${version}" -lt "${new_version}" ]; then
+				if [ "${version}" -lt "${keep}" ]; then
 					gcloud secrets versions destroy "${version}" --secret="${secret_name}" \
 						--project="${GCP_PROJECT_ID}" --quiet \
 						|| echo "WARNING: could not destroy ${secret_name} version ${version}"
@@ -502,9 +504,9 @@ cloudrun-deploy image_url:
 	# to zero when nobody is using it.
 	TICK_JOB="${SERVICE_NAME}-live-tick"
 	if [[ "${SERVICE_NAME}" != *-production ]]; then
-		if gcloud scheduler jobs describe "${TICK_JOB}" --project "${GCP_PROJECT_ID}" --location "${GCP_REGION}" >/dev/null 2>&1; then
-			gcloud scheduler jobs delete "${TICK_JOB}" --project "${GCP_PROJECT_ID}" --location "${GCP_REGION}" --quiet \
-				|| echo "WARNING: could not delete the Cloud Scheduler job ${TICK_JOB}"
+		if ! DELETE_ERROR=$(gcloud scheduler jobs delete "${TICK_JOB}" --project "${GCP_PROJECT_ID}" \
+			--location "${GCP_REGION}" --quiet 2>&1) && [[ "${DELETE_ERROR}" != *NOT_FOUND* ]]; then
+			echo "WARNING: could not delete the Cloud Scheduler job ${TICK_JOB}: ${DELETE_ERROR}"
 		fi
 	elif has_secret LIVE_TICK_SECRET; then
 		# The recipe traces commands (set -x): keep the secret out of the logs.
