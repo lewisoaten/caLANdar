@@ -511,13 +511,24 @@ cloudrun-deploy image_url:
 	elif has_secret LIVE_TICK_SECRET; then
 		# The recipe traces commands (set -x): keep the secret out of the logs.
 		set +x
-		TICK_SECRET=$(gcloud secrets versions access latest --secret LIVE_TICK_SECRET --project "${GCP_PROJECT_ID}")
 		SCHEDULER_ARGS=(--project "${GCP_PROJECT_ID}" --location "${GCP_REGION}" --schedule "* * * * *" \
-			--uri "${SERVICE_URL}/api/internal/live/tick" --http-method POST \
-			--headers "X-Live-Tick-Secret=${TICK_SECRET}" --attempt-deadline 60s)
-		gcloud scheduler jobs update http "${TICK_JOB}" "${SCHEDULER_ARGS[@]}" >/dev/null 2>&1 \
-			|| gcloud scheduler jobs create http "${TICK_JOB}" "${SCHEDULER_ARGS[@]}" >/dev/null \
-			|| echo "WARNING: could not set up the Cloud Scheduler job ${TICK_JOB}"
+			--uri "${SERVICE_URL}/api/internal/live/tick" --http-method POST --attempt-deadline 60s)
+		if ! TICK_SECRET=$(gcloud secrets versions access latest --secret LIVE_TICK_SECRET --project "${GCP_PROJECT_ID}"); then
+			echo "WARNING: could not set up the Cloud Scheduler job ${TICK_JOB}: could not read LIVE_TICK_SECRET"
+		else
+			# ^:::^ stops gcloud splitting the value at commas, which would put pieces
+			# of it in the error text where the redaction below can't match them.
+			TICK_HEADER="^:::^X-Live-Tick-Secret=${TICK_SECRET}"
+			# Update and create name the header flag differently. Only stderr is kept:
+			# on success stdout prints the job, headers included.
+			if ! TICK_ERROR=$(gcloud scheduler jobs update http "${TICK_JOB}" "${SCHEDULER_ARGS[@]}" \
+				--update-headers "${TICK_HEADER}" 2>&1 >/dev/null) \
+				&& { [[ "${TICK_ERROR}" != *NOT_FOUND* ]] \
+					|| ! TICK_ERROR=$(gcloud scheduler jobs create http "${TICK_JOB}" "${SCHEDULER_ARGS[@]}" \
+						--headers "${TICK_HEADER}" 2>&1 >/dev/null); }; then
+				echo "WARNING: could not set up the Cloud Scheduler job ${TICK_JOB}: ${TICK_ERROR//"${TICK_SECRET}"/[redacted]}"
+			fi
+		fi
 		set -x
 	fi
 
