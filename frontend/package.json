@@ -44,7 +44,7 @@
     "@chromatic-com/storybook": "^5.6.2",
     "@eslint/compat": "^2.1.1",
     "@eslint/js": "^10.0.1",
-    "@pact-foundation/pact": "17.1.5",
+    "@pact-foundation/pact": "17.1.6",
     "@pact-foundation/pact-node": "10.18.0",
     "@storybook/addon-docs": "^10.6.9",
     "@storybook/addon-links": "^10.6.9",
